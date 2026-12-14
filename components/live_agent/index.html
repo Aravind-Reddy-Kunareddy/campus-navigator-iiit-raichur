@@ -1,0 +1,106 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  body{margin:0;font:14px system-ui,sans-serif;color:#0f172a;background:#f1f5f9;border-radius:8px;padding:10px}
+  button{font:inherit;padding:8px 12px;margin:0 6px 6px 0;border:1px solid #cbd5e1;border-radius:8px;background:#fff;cursor:pointer}
+  button.on{background:#16a34a;border-color:#16a34a;color:#fff}
+  #status{color:#475569}
+</style>
+</head>
+<body>
+<button id="gps">📍 Start live location</button>
+<button id="voice">🔊 Voice guidance</button>
+<button id="mic">🎤 Speak destination</button>
+<div id="status">Press "Start live location" and allow access.</div>
+<script>
+// Talks to Streamlit with its component message protocol (no build step needed).
+const send = (type, data) => window.parent.postMessage(
+  Object.assign({isStreamlitMessage: true, type}, data), "*");
+const state = {position: null, transcript: null};
+const push = () => send("streamlit:setComponentValue", {value: state, dataType: "json"});
+const $ = id => document.getElementById(id);
+const status = text => { $("status").textContent = text; };
+
+let watch = null, last = null, voiceOn = false, spokenId = null, pending = null;
+
+function distance(a, b) {
+  const k = 111320, dx = (b.lon - a.lon) * k * Math.cos(a.lat * Math.PI / 180);
+  return Math.hypot(dx, (b.lat - a.lat) * k);
+}
+
+let timer = null;
+
+function onPosition(found) {
+  if (watch === null) return;          // arrived after "Stop" was pressed
+  const now = {lat: found.coords.latitude, lon: found.coords.longitude,
+               accuracy: found.coords.accuracy};
+  status(`${new Date().toLocaleTimeString()}: ${now.lat.toFixed(6)}, ${now.lon.toFixed(6)} ` +
+         `(accurate to about ${Math.round(now.accuracy)} m)` +
+         (now.accuracy > 50 ? ". Too rough for directions: use a phone outdoors." : ""));
+  // rerun the app when the user has moved, or the fix has become much better or worse
+  if (!last || distance(last, now) > 2 || Math.abs(last.accuracy - now.accuracy) > 10) {
+    last = now; state.position = now; push();
+  }
+}
+const onError = error => status("Location error: " + error.message);
+const options = {enableHighAccuracy: true, maximumAge: 0, timeout: 20000};
+
+$("gps").onclick = () => {
+  if (watch !== null) {
+    navigator.geolocation.clearWatch(watch);
+    clearInterval(timer);
+    watch = null; last = null; state.position = null; push();
+    $("gps").className = ""; $("gps").textContent = "📍 Start live location";
+    return status("Live location stopped.");
+  }
+  if (!navigator.geolocation) return status("This browser cannot share location.");
+  $("gps").className = "on"; $("gps").textContent = "📍 Stop live location";
+  status("Waiting for GPS…");
+  watch = navigator.geolocation.watchPosition(onPosition, onError, options);
+  // some browsers rarely report changes by themselves, so also ask every 3 seconds
+  timer = setInterval(() =>
+    navigator.geolocation.getCurrentPosition(onPosition, onError, options), 3000);
+};
+
+function speak(text) {
+  if (!window.speechSynthesis) return status("This browser has no speech output.");
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+}
+
+$("voice").onclick = () => {
+  voiceOn = !voiceOn;
+  $("voice").className = voiceOn ? "on" : "";
+  if (!voiceOn) return speechSynthesis.cancel();
+  speak(pending ? pending.text : "Voice guidance on.");
+  if (pending) spokenId = pending.id;
+};
+
+$("mic").onclick = () => {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) return status("Voice input works in Chrome or Edge. You can type instead.");
+  const listener = new Recognition();
+  listener.lang = "en-IN";
+  listener.onstart = () => status("Listening…");
+  listener.onerror = e => status("Microphone error: " + e.error);
+  listener.onresult = e => {
+    const text = e.results[0][0].transcript;
+    status(`Heard: "${text}"`);
+    state.transcript = {text, at: Date.now()};
+    push();
+  };
+  listener.start();
+};
+
+window.addEventListener("message", event => {
+  if (event.data.type !== "streamlit:render") return;
+  pending = event.data.args.speech;
+  if (voiceOn && pending && pending.id !== spokenId) { spokenId = pending.id; speak(pending.text); }
+});
+send("streamlit:componentReady", {apiVersion: 1});
+send("streamlit:setFrameHeight", {height: 130});
+</script>
+</body>
+</html>

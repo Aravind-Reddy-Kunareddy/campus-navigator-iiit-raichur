@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Campus Navigator</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js"></script>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font:15px/1.4 system-ui,"Segoe UI",sans-serif;color:#1f2937;height:100vh;overflow:hidden}
+  #map{position:fixed;inset:0;background:#eef1f4}
+  button,input,select{font:inherit;color:inherit}
+  button{cursor:pointer;border:0;background:#fff}
+  .card{background:#fff;border-radius:16px;box-shadow:0 4px 20px rgba(0,0,0,.16)}
+  #panel{position:fixed;z-index:1000;top:14px;left:14px;bottom:14px;width:380px;
+         display:flex;flex-direction:column;gap:10px;pointer-events:none}
+  #panel>*{pointer-events:auto}
+  #search{display:flex;align-items:center;gap:6px;padding:8px 8px 8px 16px;border-radius:30px}
+  #query{flex:1;min-width:0;border:0;outline:0;font-size:16px}
+  .round{width:40px;height:40px;border-radius:50%;flex:none;font-size:17px}
+  #go{background:#1a73e8;color:#fff}
+  .chips{display:flex;gap:8px;overflow-x:auto;flex:none;padding-bottom:2px}
+  .chip{white-space:nowrap;padding:8px 14px;border-radius:20px;box-shadow:0 2px 8px rgba(0,0,0,.14)}
+  .chip.on{background:#1a73e8;color:#fff}
+  #result{overflow-y:auto;min-height:0;display:none}
+  .head{padding:16px 18px;background:#1a73e8;color:#fff;display:flex;gap:14px;align-items:center}
+  .head .arrow{font-size:34px}
+  .head b{font-size:18px}
+  .summary{padding:14px 18px;border-bottom:1px solid #e5e7eb}
+  .summary h2{font-size:20px}
+  .muted{color:#6b7280;font-size:13px}
+  .time{color:#188038;font-size:22px;font-weight:700}
+  .step{display:flex;gap:14px;padding:12px 18px;border-bottom:1px solid #f1f3f4}
+  .step span:first-child{width:24px;text-align:center}
+  .choice{display:block;width:100%;text-align:left;padding:13px 18px;border-bottom:1px solid #f1f3f4}
+  .choice:hover{background:#f1f5ff}
+  .pad{padding:16px 18px}
+  #tools{position:fixed;z-index:1000;right:14px;bottom:28px;display:flex;flex-direction:column;
+         gap:10px;align-items:flex-end}
+  #tools .round{width:48px;height:48px;box-shadow:0 2px 10px rgba(0,0,0,.25);font-size:20px}
+  .round.on{background:#1a73e8;color:#fff}
+  #floors{display:flex;flex-direction:column;overflow:hidden}
+  #floors button{padding:10px 14px}
+  #floors button.on{background:#1a73e8;color:#fff}
+  #bar{position:fixed;z-index:1000;top:14px;right:14px;padding:8px 12px;display:flex;gap:8px;
+       align-items:center}
+  #bar select{border:1px solid #d1d5db;border-radius:8px;padding:4px}
+  #toast{position:fixed;z-index:1100;left:50%;bottom:18px;transform:translateX(-50%);
+         background:#202124;color:#fff;padding:9px 16px;border-radius:10px;font-size:13px;
+         display:none;max-width:90vw}
+  .label{background:none;border:0;box-shadow:none;font-weight:600;color:#475569;font-size:12px;
+         text-shadow:0 0 3px #fff,0 0 3px #fff}
+  .label::before{display:none}
+  .leaflet-control-zoom{display:none}
+  @media(max-width:700px){
+    #panel{top:auto;left:8px;right:8px;width:auto;bottom:8px;max-height:58vh;
+           flex-direction:column-reverse;justify-content:flex-start}
+    #bar{top:8px;right:8px} #tools{top:70px;bottom:auto;right:8px}
+  }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div id="panel">
+  <form id="search" class="card">
+    <input id="query" placeholder="Where do you want to go?" autocomplete="off">
+    <button type="button" class="round" id="mic" title="Speak">🎤</button>
+    <button class="round" id="go" title="Navigate">➤</button>
+  </form>
+  <div class="chips" id="quick"></div>
+  <div class="card" id="result"></div>
+</div>
+
+<div class="card" id="bar">
+  <span class="muted">I am</span>
+  <select id="level"><option value="out">Outdoors</option></select>
+  <label class="chip" style="box-shadow:none;cursor:pointer" title="Load another college's data">
+    📂 Data <input type="file" id="upload" accept=".zip,.gpkg" hidden></label>
+</div>
+
+<div id="tools">
+  <div class="card" id="floors"></div>
+  <button class="round" id="layer" title="Satellite / street map">🗺️</button>
+  <button class="round" id="voice" title="Voice guidance">🔊</button>
+  <button class="round" id="gps" title="Live location">📍</button>
+</div>
+<div id="toast"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const ICONS = {left:"⬅️", right:"➡️", back:"↩️", stairs:"🪜", enter:"🚪", exit:"🚶", arrive:"🏁"};
+const el = (tag, cls, text) => {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text !== undefined) node.textContent = text;   // data is never treated as HTML
+  return node;
+};
+const safe = text => el("i", "", text).innerHTML;
+
+let campus, floor = 0, level = "out", request = null, position = null, manual = false;
+let watch = null, poll = null, voiceOn = false, spoken = null, latest = null, sequence = 0;
+
+const map = L.map("map", {maxZoom: 22});
+const streets = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+  {maxZoom: 22, maxNativeZoom: 19, attribution: "© OpenStreetMap"});
+const satellite = L.tileLayer(
+  "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+  {maxZoom: 22, maxNativeZoom: 17,          // enlarge beyond 17: rural areas have no closer photos
+   attribution: "Imagery © Esri, Maxar, Earthstar Geographics"});
+satellite.addTo(map);
+const base = L.layerGroup().addTo(map), route = L.layerGroup().addTo(map),
+      me = L.layerGroup().addTo(map);
+
+let timer;
+function toast(text) {
+  $("toast").textContent = text;
+  $("toast").style.display = "block";
+  clearTimeout(timer);
+  timer = setTimeout(() => $("toast").style.display = "none", 4500);
+}
+
+function drawBase() {
+  base.clearLayers();
+  campus.buildings.forEach(b => L.polygon(b.shape,
+    {color:"#8b9bb4", weight:1, fillColor:"#cfd8e6", fillOpacity:.25}).addTo(base)
+    .bindTooltip(safe(b.name), {permanent:true, direction:"center", className:"label"}));
+  campus.outdoor.forEach(l => L.polyline(l, {color:"#9aa7b8", weight:5, opacity:.8}).addTo(base));
+  campus.indoor.filter(i => i.floor === floor).forEach(i =>
+    L.polyline(i.line, {color:"#a78bfa", weight:2}).addTo(base));
+  campus.places.filter(p => p.kind === "room" && p.floor === floor).forEach(p =>
+    L.circleMarker(p.at, {radius:5, color:"#fff", weight:1.5, fillColor:"#7c3aed", fillOpacity:1,
+                          bubblingMouseEvents:false})
+     .addTo(base).bindTooltip(safe(p.name)).on("click", () => go({keys:[p.key]}, true)));
+}
+
+function drawFloors() {
+  $("floors").replaceChildren(...campus.floors.slice().reverse().map(f => {
+    const b = el("button", f.value === floor ? "on" : "", f.name);
+    b.onclick = () => { floor = f.value; drawFloors(); drawBase(); drawRoute(); };
+    return b;
+  }));
+}
+
+function drawRoute() {
+  route.clearLayers();
+  if (!latest || !latest.path) return;
+  const p = latest.path;
+  for (let i = 1; i < p.length; i++) {
+    const here = [p[i].level, p[i-1].level].includes("out") || p[i].level === floor;
+    const line = [p[i-1].at, p[i].at];
+    if (here) L.polyline(line, {color:"#0b57d0", weight:9}).addTo(route);
+    L.polyline(line, {color: here ? "#4c8dff" : "#8ab4f8", weight:5,
+                      dashArray: here ? null : "3 9"}).addTo(route);
+  }
+  L.circleMarker(p[p.length-1].at, {radius:10, color:"#fff", weight:3, fillColor:"#d93025",
+                                    fillOpacity:1}).addTo(route);
+  if (!position || latest.origin)
+    L.circleMarker(p[0].at, {radius:8, color:"#fff", weight:3, fillColor:"#188038",
+                             fillOpacity:1}).addTo(route);
+}
+
+function drawMe() {
+  me.clearLayers();
+  if (!position) return;
+  const at = [position.lat, position.lon];
+  if (position.accuracy) L.circle(at, {radius:position.accuracy, weight:1, color:"#1a73e8",
+                                       fillOpacity:.07, interactive:false}).addTo(me);
+  L.circleMarker(at, {radius:9, color:"#fff", weight:3, fillColor:"#1a73e8", fillOpacity:1})
+   .addTo(me).bindTooltip(manual ? "You are here (set by you)" : "Your GPS position");
+}
+
+async function post(url, body, type) {
+  const reply = await fetch(url, {method:"POST", body,
+    headers:{"X-Campus":"1", "Content-Type": type || "application/json"}});
+  return reply.json();
+}
+
+function say(speech) {
+  if (!voiceOn || !speech || speech.id === spoken || !window.speechSynthesis) return;
+  spoken = speech.id;
+  speechSynthesis.cancel();
+  speechSynthesis.speak(new SpeechSynthesisUtterance(speech.text));
+}
+
+async function go(ask, fit) {
+  const mine = ++sequence;
+  let data;
+  try {
+    data = await post("/api/navigate", JSON.stringify({...ask, position, level}));
+  } catch { return toast("Cannot reach the app. Is web.py still running?"); }
+  if (mine !== sequence) return;                        // a newer request is on its way
+  const box = $("result");
+  box.style.display = "block";
+  if (data.choices) {
+    request = null; latest = null; drawRoute();
+    box.replaceChildren(el("div", "pad muted", "Which one do you mean?"),
+      ...data.choices.map(c => {
+        const b = el("button", "choice", c.label);
+        b.onclick = () => go({keys:[c.key]}, true);
+        return b;
+      }));
+    return;
+  }
+  if (data.keys) request = {keys:data.keys, origin:data.origin};
+  latest = data;
+  if (!data.path) {
+    box.replaceChildren(el("div", "pad", data.message));
+    return drawRoute();
+  }
+  if (fit && data.destination.floor !== null) { floor = data.destination.floor; drawFloors(); drawBase(); }
+  const first = data.steps[0];
+  const head = el("div", "head");
+  head.append(el("span", "arrow", ICONS[first.action] || "⬆️"), el("b", "", first.text));
+  const summary = el("div", "summary");
+  summary.append(el("h2", "", data.destination.name), el("div", "muted", data.destination.where));
+  const stats = el("div");
+  stats.append(el("span", "time", data.minutes + " min"), el("span", "muted", `  ·  ${data.length} m`));
+  summary.append(stats);
+  if (data.start) summary.append(el("div", "muted",
+    `Starting from ${data.start}. Tap the map or press 📍 to use your position.`));
+  box.replaceChildren(head, summary, ...data.steps.map(s => {
+    const row = el("div", "step");
+    row.append(el("span", "", ICONS[s.action] || "⬆️"), el("span", "", s.text));
+    return row;
+  }));
+  drawRoute();
+  if (fit) {
+    const small = innerWidth <= 700;
+    map.fitBounds(data.path.map(p => p.at), {maxZoom:20,
+      paddingTopLeft: small ? [30, 70] : [430, 80],
+      paddingBottomRight: small ? [30, innerHeight * .6] : [90, 60]});
+  }
+  say(data.speech);
+}
+
+const reroute = () => { if (request) go(request); };
+
+$("search").onsubmit = event => {
+  event.preventDefault();
+  const query = $("query").value.trim();
+  if (query) go({query}, true);
+};
+
+// tap the map to say exactly where you are
+map.on("click", event => {
+  if (watch !== null) stopGps();
+  manual = true;
+  position = {lat:event.latlng.lat, lon:event.latlng.lng};
+  if (request) request.origin = null;
+  drawMe(); reroute();
+  toast("Your position is set here. Press 📍 to go back to GPS.");
+});
+
+function stopGps() {
+  navigator.geolocation.clearWatch(watch);
+  clearInterval(poll);
+  watch = null;
+  $("gps").classList.remove("on");
+}
+
+function onPosition(found) {
+  if (watch === null) return;
+  const c = found.coords, first = !position || manual;
+  const moved = first || map.distance([position.lat, position.lon], [c.latitude, c.longitude]) > 2
+                || Math.abs(position.accuracy - c.accuracy) > 10;
+  if (!moved) return;
+  manual = false;
+  position = {lat:c.latitude, lon:c.longitude, accuracy:c.accuracy};
+  drawMe(); reroute();
+  if (first) {
+    map.setView([position.lat, position.lon], 19);
+    toast(c.accuracy > 30
+      ? `GPS is only accurate to ${Math.round(c.accuracy)} m here. Tap the map to set your exact spot.`
+      : "Live location on.");
+  }
+}
+
+$("gps").onclick = () => {
+  if (watch !== null) { stopGps(); return toast("Live location off."); }
+  if (!navigator.geolocation) return toast("This browser cannot share location.");
+  const options = {enableHighAccuracy:true, maximumAge:0, timeout:20000};
+  const failed = e => toast("Location error: " + e.message);
+  manual = false; position = null;
+  if (request) request.origin = null;
+  $("gps").classList.add("on");
+  watch = navigator.geolocation.watchPosition(onPosition, failed, options);
+  poll = setInterval(() => navigator.geolocation.getCurrentPosition(onPosition, failed, options), 3000);
+};
+
+$("layer").onclick = () => {
+  const photo = map.hasLayer(satellite);
+  map.removeLayer(photo ? satellite : streets);
+  (photo ? streets : satellite).addTo(map);
+  $("layer").textContent = photo ? "🛰️" : "🗺️";
+};
+
+$("voice").onclick = () => {
+  voiceOn = !voiceOn;
+  $("voice").classList.toggle("on", voiceOn);
+  if (!voiceOn) return speechSynthesis.cancel();
+  spoken = null;
+  say(latest && latest.speech || {id:"on", text:"Voice guidance on."});
+};
+
+$("mic").onclick = () => {
+  const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Recognition) return toast("Voice input works in Chrome or Edge.");
+  const listener = new Recognition();
+  listener.lang = "en-IN";
+  listener.onstart = () => toast("Listening…");
+  listener.onerror = e => toast("Microphone error: " + e.error);
+  listener.onresult = e => {
+    $("query").value = e.results[0][0].transcript;
+    go({query:$("query").value}, true);
+  };
+  listener.start();
+};
+
+$("level").onchange = () => {
+  level = $("level").value === "out" ? "out" : Number($("level").value);
+  if (level !== "out") { floor = level; drawFloors(); drawBase(); }
+  reroute();
+};
+
+async function load() {
+  campus = await (await fetch("/api/campus")).json();
+  floor = campus.floors.length ? campus.floors[0].value : 0;
+  level = "out"; request = latest = null; position = null;
+  $("result").style.display = "none";
+  $("level").replaceChildren(...[{value:"out", name:"Outdoors"},
+    ...campus.floors.map(f => ({value:f.value, name:`Indoors, ${f.name.toLowerCase()} floor`}))]
+    .map(f => { const o = el("option", "", f.name); o.value = f.value; return o; }));
+  $("quick").replaceChildren(...campus.quick.map(q => {
+    const b = el("button", "chip", q.label);
+    b.onclick = () => { $("query").value = q.query; go({query:q.query}, true); };
+    return b;
+  }));
+  drawFloors(); drawBase(); drawRoute(); drawMe();
+  map.fitBounds(campus.buildings.flatMap(b => b.shape).concat(campus.places.map(p => p.at)),
+                {padding:[60, 60]});
+}
+
+$("upload").onchange = async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  if (watch !== null) stopGps();
+  const data = await post(`/api/upload?name=${encodeURIComponent(file.name)}`, file,
+                          "application/octet-stream");
+  toast(data.message);
+  if (data.message === "Loaded") load();
+  event.target.value = "";
+};
+
+load();
+</script>
+</body>
+</html>

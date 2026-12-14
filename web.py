@@ -4,7 +4,7 @@ Uses only Python's built-in web server, plus the same agents as the Streamlit ap
 """
 import json
 import threading
-import webbrowser
+import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -14,7 +14,7 @@ from agents.data_agent import build_campus, load_file, read_layers
 from agents.models import OUTDOOR, floor_name
 
 HERE = Path(__file__).parent
-PORT = 8000
+PORT = int(os.environ.get("PORT", 8000))
 MAX_UPLOAD = 100_000_000
 QUICK = [("🚻 Washroom", "nearest washroom"), ("💧 Water", "nearest water point"),
          ("📚 Library", "library"), ("🍽️ Canteen", "canteen")]
@@ -140,10 +140,12 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", PORT), Handler)
-    print(f"Campus Navigator is running at http://localhost:{PORT}   (Ctrl+C to stop)")
-    threading.Timer(1, webbrowser.open, [f"http://localhost:{PORT}"]).start()
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), Handler)
+    print(f"Campus Navigator is running on port {PORT}")
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        server.server_close()
